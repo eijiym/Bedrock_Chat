@@ -1,0 +1,56 @@
+name: Deploy Vue.js App to Amazon S3
+
+# mainブランチにコードが保存（プッシュ）されたら自動起動する設定
+on:
+  push:
+    branches:
+      - main
+
+# AWSへのOIDC接続に必要な権限の許可
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. GitHub上のサーバーにあなたのVue.jsコードを持ってくる
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Node.jsの環境をクラウド上に立ち上げる
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      # 3. Vue.jsを動かすための部品（パッケージ）をインストールする
+      - name: Install dependencies
+        run: npm install
+
+      # 4. 【ここで実行！】ブラウザが読める形にコードをビルド（変換）する
+      - name: Build project
+        run: npm run build -- --skip-plugins eslint
+
+      # 🔍 【ここに調査用のステップを追加しました！】
+      - name: AWSに送信されている実際の文字列を調査
+        run: |
+          JWT=$(curl -s "$ACTIONS_ID_TOKEN_REQUEST_URL" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r '.value')
+          echo "--------------------------------------------------"
+          echo "★以下の文字列をそのままコピーしてAWSに貼り付けてください:"
+          echo "repo:$(echo $JWT | cut -d'.' -f2 | base64 --decode 2>/dev/null | jq -r '.sub' | cut -d':' -f2-)"
+          echo "--------------------------------------------------"
+
+      # 5. AWSに安全に鍵を渡してログインする（OIDC連携）
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::345594605237:role/github-actions-s3-deploy-role
+          aws-region: ap-northeast-1
+
+      # 6. ビルドされてできた「dist」フォルダの中身を、S3バケットに丸ごと転送する
+      - name: Deploy to S3
+        run: aws s3 sync dist/ s3://my-tech-note-20261025-345594605237-ap-northeast-1-an --delete
