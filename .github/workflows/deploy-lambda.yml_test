@@ -1,0 +1,50 @@
+name: Deploy Node.js Lambda to AWS
+
+# mainブランチにコードが保存（プッシュ）されたら自動起動する設定
+on:
+  push:
+    branches:
+      - main
+
+# AWSへのOIDC接続に必要な権限の許可
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. GitHub上のサーバーにLambdaのコードを持ってくる
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Node.jsの環境をクラウド上に立ち上げる（Lambdaのランタイムに合わせる）
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      # 3. 必要なパッケージをインストール（本番環境用のみに絞るのがベスト）
+      - name: Install dependencies
+        run: npm run build --if-present
+
+      # 4. Lambdaにアップロードするためにコード一式をZIPに固める
+      - name: Zip artifact for Lambda
+        run: zip -r deployment.zip . -x "*.git*" "*actions*"
+
+      # 5. AWSに安全に鍵を渡してログインする（OIDC連携）
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::345594605237:role/github-actions-lambda-deploy-role # 🛠️ Lambda用のIAMロールに変更してください
+          aws-region: ap-northeast-1
+
+      # 6. ZIPファイルをLambda関数に適用（デプロイ）する
+      - name: Deploy to AWS Lambda
+        run: |
+          aws lambda update-function-code \
+            --function-name YOUR_LAMBDA_FUNCTION_NAME \
+            --zip-file fileb://deployment.zip
