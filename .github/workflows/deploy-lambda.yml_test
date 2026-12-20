@@ -1,50 +1,72 @@
-name: Deploy Node.js Lambda to AWS
+name: Deploy Multiple Lambdas
 
-# mainブランチにコードが保存（プッシュ）されたら自動起動する設定
 on:
   push:
     branches:
       - main
+    paths:
+      - 'lambda_src/**'
 
-# AWSへのOIDC接続に必要な権限の許可
 permissions:
   id-token: write
   contents: read
 
 jobs:
-  deploy:
+  deploy-lambdas:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. GitHub上のサーバーにLambdaのコードを持ってくる
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Node.jsの環境をクラウド上に立ち上げる（Lambdaのランタイムに合わせる）
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-
-      # 3. 必要なパッケージをインストール（本番環境用のみに絞るのがベスト）
-      - name: Install dependencies
-        run: npm run build --if-present
-
-      # 4. Lambdaにアップロードするためにコード一式をZIPに固める
-      - name: Zip artifact for Lambda
-        run: zip -r deployment.zip . -x "*.git*" "*actions*"
-
-      # 5. AWSに安全に鍵を渡してログインする（OIDC連携）
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::345594605237:role/github-actions-lambda-deploy-role # 🛠️ Lambda用のIAMロールに変更してください
-          aws-region: ap-northeast-1
+          role-to-assume: ${{ vars.LAMBDA_DEPLOY_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
 
-      # 6. ZIPファイルをLambda関数に適用（デプロイ）する
-      - name: Deploy to AWS Lambda
+      - name: Zip, Deploy and Set Envs for each Lambda
         run: |
-          aws lambda update-function-code \
-            --function-name YOUR_LAMBDA_FUNCTION_NAME \
-            --zip-file fileb://deployment.zip
+          cd lambda_src
+          for dir in */; do
+            # フォルダ名（＝AWSのLambda関数名：例 bedrock_chat_get_list_dynamodb）を取得
+            FUNCTION_NAME=${dir%/}
+            echo "🚀 デプロイ & 環境変数同期 開始: ${FUNCTION_NAME}"
+            
+            # 1. 各フォルダに入り、中身を zip に固める
+            cd "$FUNCTION_NAME"
+            zip -r ../../${FUNCTION_NAME}.zip .
+            cd ..
+            
+            # 2. AWS Lambda のコード（ZIP）を更新
+            aws lambda update-function-code \
+              --function-name "$FUNCTION_NAME" \
+              --zip-file "fileb://../${FUNCTION_NAME}.zip"
+              
+            # 💡 【超シンプルになった自動仕分け】
+            # フォルダ名をそのまま大文字にするだけでSecretの名前が完成！
+            # 例 bedrock_chat_get_list_dynamodb ➔ API_BEDROCK_CHAT_GET_LIST_DYNAMODB
+            SECRET_KEY_NAME="API_$(echo "$FUNCTION_NAME" | tr '[:lower:]' '[:upper:]')"
+            
+            # GitHubの環境から、その名前のSecretの中身を動的に引っこ抜く
+            SPECIFIC_API_KEY=$(env | grep "^${SECRET_KEY_NAME}=" | cut -d'=' -f2-)
+            
+            # 3. AWS Lambda側の環境変数をアップデート
+            aws lambda update-function-configuration \
+              --function-name "$FUNCTION_NAME" \
+              --environment "Variables={\
+                DYNAMODB_URL='${{ secrets.DYNAMODB_URL }}',\
+                HISTORY_S3_BUCKET_NAME='${{ secrets.HISTORY_S3_BUCKET_NAME }}',\
+                API_KEY='${SPECIFIC_API_KEY}'\
+              }"
+              
+            # 作成した一時的な zip ファイルを削除
+            rm ../${FUNCTION_NAME}.zip
+          done
+        # ⚠️ 今後Lambda（API）が増えたら、ここに「名前: ${{ secrets.名前 }}」形式で足していくだけ！
+        env:
+          DYNAMODB_URL: ${{ secrets.DYNAMODB_URL }}
+          HISTORY_S3_BUCKET_NAME: ${{ secrets.HISTORY_S3_BUCKET_NAME }}
+          # 👇 登録する関数のSecret（例）
+          API_BEDROCK_CHAT_GET_LIST_DYNAMODB: ${{ secrets.API_BEDROCK_CHAT_GET_LIST_DYNAMODB }}
+          API_BEDROCK_CHAT_GET_LIST_S3: ${{ secrets.API_BEDROCK_CHAT_GET_LIST_S3 }}
